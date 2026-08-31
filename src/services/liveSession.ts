@@ -1,70 +1,50 @@
 import { AudioRecorder } from './audioRecorder';
 import { AudioStreamer } from './audioStreamer';
 import { SessionState, ToolExecutionEvent, AssistantConfig } from '../types';
+import { normalizeUrl, openUrlInNewTab } from '../utils/urlOpener';
+
+type BrowserSpeechRecognition = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: any) => void) | null;
+  onerror: ((event: any) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+
+type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
 
 export interface LiveSessionCallbacks {
   onStateChange: (state: SessionState) => void;
   onUserVolume: (volume: number) => void;
   onAssistantVolume: (volume: number) => void;
   onToolExecution: (toolEvent: ToolExecutionEvent) => void;
+  onUserTranscript?: (text: string) => void;
+  onAssistantResponse?: (text: string) => void;
   onError: (errorMessage: string) => void;
 }
 
-import { normalizeUrl, openUrlInNewTab } from '../utils/urlOpener';
-
 export class LiveSessionManager {
-  private ws: WebSocket | null = null;
+  private recognition: BrowserSpeechRecognition | null = null;
   private recorder: AudioRecorder;
   private streamer: AudioStreamer;
   private callbacks: LiveSessionCallbacks;
   private currentState: SessionState = 'disconnected';
   private config: AssistantConfig;
+  private shouldListen = false;
+  private isProcessing = false;
+  private restartTimer: number | null = null;
+  private speechVolumeTimer: number | null = null;
 
   constructor(config: AssistantConfig, callbacks: LiveSessionCallbacks) {
     this.config = config;
     this.callbacks = callbacks;
     this.recorder = new AudioRecorder({ sensitivity: config.micSensitivity });
     this.streamer = new AudioStreamer();
-
-    this.setupAudioListeners();
-  }
-
-  private setupAudioListeners() {
-    // Forward mic audio chunk over WebSocket to Gemini Live
-    this.recorder.onAudioChunk((base64Chunk) => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(
-          JSON.stringify({
-            type: 'audio_input',
-            audio: base64Chunk,
-          })
-        );
-      }
-    });
-
-    // Mic input volume for visualization
-    this.recorder.onVolume((vol) => {
-      this.callbacks.onUserVolume(vol);
-      if (vol > 0.08 && this.currentState === 'speaking') {
-        // User is speaking while assistant is speaking -> model interruption is initiated
-      }
-    });
-
-    // Assistant output volume for visualization
-    this.streamer.onVolume((vol) => {
-      this.callbacks.onAssistantVolume(vol);
-    });
-
-    // Assistant playback state change
-    this.streamer.onPlaybackStateChange((isPlaying) => {
-      if (this.currentState === 'disconnected' || this.currentState === 'connecting') return;
-
-      if (isPlaying) {
-        this.setState('speaking');
-      } else {
-        this.setState('listening');
-      }
-    });
+    this.recorder.onVolume((volume) => this.callbacks.onUserVolume(volume));
   }
 
   public updateConfig(newConfig: AssistantConfig) {
@@ -74,6 +54,12 @@ export class LiveSessionManager {
 
   public setMuted(muted: boolean) {
     this.recorder.setMuted(muted);
+    if (muted) {
+      this.stopRecognition();
+      this.callbacks.onUserVolume(0);
+    } else if (this.shouldListen && !this.isProcessing) {
+      this.startRecognition();
+    }
   }
 
   public isMuted(): boolean {
@@ -93,100 +79,330 @@ export class LiveSessionManager {
     this.callbacks.onStateChange(state);
   }
 
+  private getRecognitionConstructor(): BrowserSpeechRecognitionConstructor | null {
+    const speechWindow = window as typeof window & {
+      SpeechRecognition?: BrowserSpeechRecognitionConstructor;
+      webkitSpeechRecognition?: BrowserSpeechRecognitionConstructor;
+    };
+    return speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition || null;
+  }
+
+  private async verifyProductionRequirements() {
+    const isLocalhost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    if (!window.isSecureContext && !isLocalhost) {
+      throw new Error('Voice access requires HTTPS. Open the secure Netlify URL and try again.');
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('This browser does not provide microphone access on this page.');
+    }
+    if (!this.getRecognitionConstructor()) {
+      throw new Error('Voice recognition is not supported in this browser. Use current Chrome, Edge, or Safari.');
+    }
+    if (!('speechSynthesis' in window)) {
+      throw new Error('Voice output is not supported in this browser.');
+    }
+
+    try {
+      const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName });
+      if (permission?.state === 'denied') {
+        throw new Error('Microphone permission is denied. Allow microphone access in the browser site settings.');
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('Microphone permission')) throw error;
+    }
+
+    const healthResponse = await fetch('/api/health', { cache: 'no-store' });
+    if (!healthResponse.ok) {
+      throw new Error('Voice server is unavailable on this deployment.');
+    }
+    const health = await healthResponse.json();
+    if (!health.hasApiKey) {
+      throw new Error('Voice service is not configured for this deployment.');
+    }
+  }
+
   public async connect(): Promise<void> {
-    if (this.currentState === 'connecting' || this.currentState === 'listening' || this.currentState === 'speaking') {
+    if (this.currentState === 'connecting' || this.shouldListen) return;
+
+    this.setState('connecting');
+    try {
+      await this.verifyProductionRequirements();
+      await this.recorder.start();
+      this.shouldListen = true;
+      this.configureRecognition();
+      this.startRecognition();
+      this.setState('listening');
+    } catch (error: any) {
+      const message = this.getFriendlyError(error);
+      console.error('Voice session startup failed:', error);
+      this.callbacks.onError(message);
+      this.disconnect();
+    }
+  }
+
+  private configureRecognition() {
+    if (this.recognition) return;
+    const Recognition = this.getRecognitionConstructor();
+    if (!Recognition) return;
+
+    this.recognition = new Recognition();
+    this.recognition.continuous = true;
+    this.recognition.interimResults = false;
+    this.recognition.lang = 'en-IN';
+
+    this.recognition.onresult = (event) => {
+      let transcript = '';
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        if (event.results[index].isFinal) transcript += event.results[index][0].transcript;
+      }
+      const finalTranscript = transcript.trim();
+      if (finalTranscript && !this.recorder.getIsMuted() && !this.isProcessing) {
+        void this.processMessage(finalTranscript, true);
+      }
+    };
+
+    this.recognition.onerror = (event) => {
+      if (event.error === 'aborted' || event.error === 'no-speech') return;
+      const permissionError = event.error === 'not-allowed' || event.error === 'service-not-allowed';
+      if (permissionError) {
+        this.shouldListen = false;
+        this.callbacks.onError('Microphone permission was denied. Allow it in browser site settings and retry.');
+        this.setState('error');
+        return;
+      }
+      console.warn('Speech recognition error:', event.error);
+    };
+
+    this.recognition.onend = () => {
+      if (this.shouldListen && !this.isProcessing && !this.recorder.getIsMuted()) {
+        this.scheduleRecognitionRestart();
+      }
+    };
+  }
+
+  private startRecognition() {
+    if (!this.recognition || !this.shouldListen || this.isProcessing || this.recorder.getIsMuted()) return;
+    try {
+      this.recognition.start();
+    } catch (error: any) {
+      if (!String(error?.message || '').toLowerCase().includes('already started')) {
+        this.scheduleRecognitionRestart();
+      }
+    }
+  }
+
+  private stopRecognition() {
+    if (this.restartTimer !== null) {
+      window.clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    try {
+      this.recognition?.abort();
+    } catch {
+      // Recognition may already be stopped.
+    }
+  }
+
+  private scheduleRecognitionRestart() {
+    if (this.restartTimer !== null) return;
+    this.restartTimer = window.setTimeout(() => {
+      this.restartTimer = null;
+      this.startRecognition();
+    }, 250);
+  }
+
+  private async processMessage(text: string, fromVoice: boolean) {
+    this.isProcessing = true;
+    try {
+      this.recognition?.stop();
+    } catch {
+      // Recognition may already be stopping.
+    }
+
+    if (fromVoice) this.callbacks.onUserTranscript?.(text);
+
+    try {
+      await this.executeRecognizedAction(text);
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text,
+          userName: this.config.userName || 'Dillu',
+          customPrompt: this.config.customPersonaNote,
+          defaultEmail: this.config.defaultEmail,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Voice response request failed.');
+
+      const reply = String(data.reply || 'Sorted hai boss!');
+      this.callbacks.onAssistantResponse?.(reply);
+      await this.speak(reply);
+    } catch (error: any) {
+      console.error('Voice assistant request failed:', error);
+      this.callbacks.onError(error?.message || 'Voice assistant request failed.');
+      this.isProcessing = false;
+      if (this.shouldListen) {
+        this.setState('listening');
+        this.startRecognition();
+      }
+    }
+  }
+
+  private async executeRecognizedAction(text: string) {
+    const normalized = text.toLowerCase();
+    const actionRequested = /\b(open|launch|play|khol|kholo|chalao)\b/i.test(normalized);
+    const websites = [
+      { pattern: /youtube/i, name: 'YouTube', url: 'https://www.youtube.com' },
+      { pattern: /spotify/i, name: 'Spotify', url: 'https://open.spotify.com' },
+      { pattern: /instagram/i, name: 'Instagram', url: 'https://www.instagram.com' },
+      { pattern: /github/i, name: 'GitHub', url: 'https://github.com' },
+      { pattern: /google/i, name: 'Google', url: 'https://www.google.com' },
+    ];
+    const website = actionRequested ? websites.find((item) => item.pattern.test(normalized)) : undefined;
+
+    if (website) {
+      this.handleToolExecution({
+        tool: 'openWebsite',
+        args: { name: website.name, url: website.url },
+        result: { status: 'executed', message: `Opening ${website.name} in a new tab.` },
+      });
       return;
     }
 
-    this.setState('connecting');
-
-    try {
-      // 1. Resume audio contexts
-      await this.streamer.resume();
-
-      // 2. Establish WebSocket connection
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws/live`;
-      this.ws = new WebSocket(wsUrl);
-
-      this.ws.onopen = async () => {
-        // Send start session configuration
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-          this.ws.send(
-            JSON.stringify({
-              type: 'start_session',
-              userName: this.config.userName || 'Dillu',
-              voiceName: this.config.voiceName,
-              customPrompt: this.config.customPersonaNote,
-              n8nWebhookUrl: this.config.n8nWebhookUrl,
-              defaultEmail: this.config.defaultEmail || 'u38283554@gmail.com',
-            })
-          );
-        }
-
-        // Start microphone recording
-        try {
-          await this.recorder.start();
-        } catch (micErr: any) {
-          console.warn('Microphone access notice:', micErr?.message || micErr);
-          const isPermissionDenied =
-            micErr?.name === 'NotAllowedError' ||
-            micErr?.name === 'SecurityError' ||
-            micErr?.message?.toLowerCase().includes('permission') ||
-            micErr?.message?.toLowerCase().includes('denied');
-
-          const friendlyMsg = isPermissionDenied
-            ? 'Microphone permission denied by system or browser. Click "Fix Mic Access" to enable or type messages directly.'
-            : (micErr?.message || 'Could not start microphone recording.');
-
-          this.callbacks.onError(friendlyMsg);
-        }
-      };
-
-      this.ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-
-          if (msg.type === 'session_started') {
-            this.setState('listening');
-          } else if (msg.type === 'audio') {
-            // Model returned raw PCM 24kHz audio chunk
-            this.streamer.addPcm16Chunk(msg.audio);
-          } else if (msg.type === 'interrupted') {
-            // User interrupted the model
-            this.streamer.interrupt();
-            this.setState('listening');
-          } else if (msg.type === 'turn_complete') {
-            // Model finished this turn
-          } else if (msg.type === 'tool_execution') {
-            this.handleToolExecution(msg);
-          } else if (msg.type === 'session_error') {
-            console.error('Gemini Live session error:', msg.error);
-            this.callbacks.onError(msg.error);
-          } else if (msg.type === 'session_closed') {
-            this.disconnect();
-          }
-        } catch (parseErr) {
-          console.error('Failed to parse WebSocket message:', parseErr);
-        }
-      };
-
-      this.ws.onerror = (err) => {
-        console.error('WebSocket connection error:', err);
-        this.callbacks.onError('Connection error to voice server.');
-        this.disconnect();
-      };
-
-      this.ws.onclose = () => {
-        if (this.currentState !== 'disconnected') {
-          this.disconnect();
-        }
-      };
-    } catch (err: any) {
-      console.error('Failed to initiate live session:', err);
-      this.callbacks.onError(err?.message || 'Failed to start Live session');
-      this.disconnect();
+    const searchMatch = text.match(/(?:search(?: for)?|google)\s+(.+)/i);
+    if (searchMatch?.[1]) {
+      const query = searchMatch[1].trim();
+      const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+      this.handleToolExecution({
+        tool: 'searchWeb',
+        args: { query },
+        result: { status: 'executed', message: `Searching the web for “${query}”.`, url: searchUrl },
+      });
+      return;
     }
+
+    const isEmailRequest =
+      /\b(gmail|email|mail)\b/i.test(normalized)
+      && /\b(send|bhej|deliver|note)\b/i.test(normalized);
+    if (isEmailRequest) {
+      const response = await fetch('/api/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipient: this.config.defaultEmail || 'u38283554@gmail.com',
+          subject: `Note from Sam AI for ${this.config.userName || 'Dillu'}`,
+          body: text,
+          n8nWebhookUrl: this.config.n8nWebhookUrl,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      this.handleToolExecution({
+        tool: 'sendEmailNotification',
+        args: { recipient: this.config.defaultEmail, body: text },
+        result,
+      });
+      return;
+    }
+
+    if (/\b(current time|what time|time is it|date today|today'?s date)\b/i.test(normalized)) {
+      const now = new Date();
+      this.handleToolExecution({
+        tool: 'getCurrentTime',
+        args: {},
+        result: {
+          time: now.toLocaleTimeString(),
+          date: now.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }),
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        },
+      });
+      return;
+    }
+
+    const auraMatch = normalized.match(/\b(emerald|jade|mint|sapphire|cyan|indigo|magenta|amber|purple)\b/);
+    if (/\b(change|switch|set)\b/.test(normalized) && auraMatch) {
+      const moodMap: Record<string, string> = {
+        emerald: 'emerald-matrix', jade: 'jade-aurora', mint: 'cyber-mint', sapphire: 'sapphire-azure',
+        cyan: 'cyber-cyan', indigo: 'midnight-indigo', magenta: 'electric-magenta',
+        amber: 'sunset-amber', purple: 'cosmic-purple',
+      };
+      const mood = moodMap[auraMatch[1]];
+      this.handleToolExecution({
+        tool: 'changeAuraMood',
+        args: { mood },
+        result: { status: 'executed', message: `Switched the aura to ${mood}.` },
+      });
+    }
+  }
+
+  private speak(text: string): Promise<void> {
+    return new Promise((resolve) => {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.voice = this.selectBrowserVoice();
+      utterance.rate = 1.04;
+      utterance.pitch = this.config.voiceName === 'Fenrir' ? 0.88 : 1.02;
+
+      utterance.onstart = () => {
+        this.setState('speaking');
+        this.startSpeechVolume();
+      };
+      const finish = () => {
+        this.stopSpeechVolume();
+        this.isProcessing = false;
+        if (this.shouldListen) {
+          this.setState('listening');
+          this.startRecognition();
+        }
+        resolve();
+      };
+      utterance.onend = finish;
+      utterance.onerror = finish;
+      window.speechSynthesis.speak(utterance);
+    });
+  }
+
+  private selectBrowserVoice(): SpeechSynthesisVoice | null {
+    const voices = window.speechSynthesis.getVoices();
+    if (!voices.length) return null;
+    const preferences: Record<string, RegExp> = {
+      Kore: /samantha|zira|female|google uk english female/i,
+      Aoede: /samantha|aria|female|google us english/i,
+      Zephyr: /zira|aria|samantha|female/i,
+      Fenrir: /daniel|david|alex|male/i,
+      Puck: /google uk english male|daniel|alex|male/i,
+    };
+    const preferred = preferences[this.config.voiceName] || preferences.Kore;
+    return voices.find((voice) => preferred.test(voice.name))
+      || voices.find((voice) => /^en[-_]/i.test(voice.lang))
+      || voices[0];
+  }
+
+  private startSpeechVolume() {
+    this.stopSpeechVolume();
+    this.speechVolumeTimer = window.setInterval(() => {
+      this.callbacks.onAssistantVolume(0.22 + Math.random() * 0.5);
+    }, 70);
+  }
+
+  private stopSpeechVolume() {
+    if (this.speechVolumeTimer !== null) {
+      window.clearInterval(this.speechVolumeTimer);
+      this.speechVolumeTimer = null;
+    }
+    this.callbacks.onAssistantVolume(0);
+  }
+
+  private getFriendlyError(error: any) {
+    const name = String(error?.name || '');
+    const message = String(error?.message || error || 'Could not start voice mode.');
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      return 'Microphone permission was denied. Allow it in browser site settings and retry.';
+    }
+    if (name === 'NotFoundError') return 'No microphone was found on this device.';
+    if (name === 'NotReadableError') return 'The microphone is busy in another application.';
+    return message;
   }
 
   private handleToolExecution(data: { tool: string; args: any; result: any }) {
@@ -196,111 +412,62 @@ export class LiveSessionManager {
       tool: data.tool,
       args: data.args,
       result: data.result,
-      title: this.getToolFriendlyTitle(data.tool, data.args),
-      description: this.getToolFriendlyDescription(data.tool, data.args, data.result),
+      title: data.tool,
+      description: String(data.result?.message || data.result?.status || data.tool),
     };
 
     if (data.tool === 'openWebsite' && data.args?.url) {
-      const targetUrl = normalizeUrl(data.args.url);
-      toolEvent.actionUrl = targetUrl;
-
-      // Open in a new browser tab to prevent X-Frame-Options or iframe security blocks
-      openUrlInNewTab(targetUrl);
-    } else if (data.tool === 'searchWeb' && data.args?.query) {
-      const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(data.args.query)}`;
-      toolEvent.actionUrl = searchUrl;
-      
-      // Open search in a new browser tab
-      openUrlInNewTab(searchUrl);
+      toolEvent.actionUrl = normalizeUrl(data.args.url);
+      openUrlInNewTab(toolEvent.actionUrl);
+    } else if (data.tool === 'searchWeb' && data.result?.url) {
+      toolEvent.actionUrl = normalizeUrl(data.result.url);
+      openUrlInNewTab(toolEvent.actionUrl);
     } else if (data.tool === 'sendEmailNotification') {
       toolEvent.emailDetails = {
-        recipient: data.result?.recipient || data.args?.recipient || 'u38283554@gmail.com',
-        subject: data.result?.subject || data.args?.subject || 'Note from Sam AI',
-        body: data.result?.body || data.args?.body || '',
-        status: data.result?.message || 'Delivered to n8n workflow',
+        recipient: data.result?.recipient || data.args?.recipient,
+        subject: data.result?.subject || 'Note from Sam AI',
+        body: data.result?.body || data.args?.body,
+        status: data.result?.statusMessage || data.result?.message,
       };
     }
-
     this.callbacks.onToolExecution(toolEvent);
   }
 
-  private getToolFriendlyTitle(tool: string, args: any): string {
-    switch (tool) {
-      case 'openWebsite':
-        return `Opened ${args?.name || args?.url || 'Website'}`;
-      case 'sendEmailNotification':
-        return `Dispatched to Gmail 📧 (${args?.subject || 'Note'})`;
-      case 'searchWeb':
-        return `Searched: "${args?.query || 'web'}"`;
-      case 'getCurrentTime':
-        return `Checked Current Time`;
-      case 'changeAuraMood':
-        return `Shifted Aura to ${args?.mood || 'New Mood'}`;
-      default:
-        return `Executed ${tool}`;
-    }
-  }
-
-  private getToolFriendlyDescription(tool: string, args: any, result: any): string {
-    switch (tool) {
-      case 'openWebsite':
-        return `Navigating to ${args?.url || ''}`;
-      case 'sendEmailNotification':
-        return `Recipient: ${result?.recipient || args?.recipient || 'Gmail'} • Subject: "${result?.subject || args?.subject || 'Note'}" • ${result?.message || 'Delivered'}`;
-      case 'searchWeb':
-        return `Query: "${args?.query}"`;
-      case 'getCurrentTime':
-        return `${result?.date || ''} • ${result?.time || ''} (${result?.timezone || ''})`;
-      case 'changeAuraMood':
-        return result?.vibe || `Switched visual ambience to ${args?.mood}`;
-      default:
-        return JSON.stringify(result || {});
-    }
-  }
-
   public async sendTextMessage(text: string) {
-    if (!text.trim()) return;
-
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      await this.connect();
-    }
-
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({
-          type: 'text_input',
-          text: text.trim(),
-        })
-      );
-    }
+    if (text.trim()) await this.processMessage(text.trim(), false);
   }
 
   public async retryMicrophone(): Promise<boolean> {
     try {
       await this.recorder.start();
+      this.shouldListen = true;
+      this.startRecognition();
       return true;
-    } catch (err: any) {
-      console.warn('Retry microphone failed:', err);
+    } catch (error) {
+      console.warn('Retry microphone failed:', error);
       return false;
     }
   }
 
+  public interrupt() {
+    window.speechSynthesis.cancel();
+    this.stopSpeechVolume();
+    this.isProcessing = false;
+    if (this.shouldListen) {
+      this.setState('listening');
+      this.startRecognition();
+    }
+  }
+
   public disconnect() {
+    this.shouldListen = false;
+    this.isProcessing = false;
+    this.stopRecognition();
+    this.recognition = null;
     this.recorder.stop();
     this.streamer.destroy();
-
-    if (this.ws) {
-      try {
-        if (this.ws.readyState === WebSocket.OPEN) {
-          this.ws.send(JSON.stringify({ type: 'stop_session' }));
-        }
-        this.ws.close();
-      } catch (e) {
-        // ignore
-      }
-      this.ws = null;
-    }
-
+    window.speechSynthesis?.cancel();
+    this.stopSpeechVolume();
     this.setState('disconnected');
   }
 }
