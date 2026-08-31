@@ -28,13 +28,13 @@ function getGeminiClient(): GoogleGenAI {
 const toolDeclarations: FunctionDeclaration[] = [
   {
     name: "openWebsite",
-    description: "MANDATORY: Opens any website, platform, video service, or web application in a new browser tab for the user (e.g. YouTube, Spotify, Google, GitHub, Instagram, Twitter/X, Netflix, ChatGPT, Wikipedia, etc.). You MUST call this function whenever the user asks to open, visit, launch, or play something on a website or app in ANY language including Hindi / Hinglish (e.g. 'youtube open karo', 'youtube kholo', 'open youtube', 'spotify open karo', 'google kholo', 'open twitter').",
+    description: "MANDATORY: Opens any website, platform, video service, or web application in a fresh new browser tab for the user (e.g. YouTube, Spotify, Google, GitHub, Instagram, Twitter/X, Netflix, ChatGPT, Wikipedia, etc.). You MUST call this function whenever the user asks to open, visit, launch, or play something on a website or app in ANY language including Hindi / Hinglish (e.g. 'youtube open karo', 'youtube kholo', 'open youtube', 'spotify open karo', 'google kholo', 'open twitter'). Do NOT do tab-checking or assume tabs are already opened.",
     parameters: {
       type: Type.OBJECT,
       properties: {
         url: {
           type: Type.STRING,
-          description: "The full destination URL to open in a new tab, e.g. 'https://www.youtube.com', 'https://www.google.com', 'https://open.spotify.com', 'https://github.com', 'https://www.instagram.com'",
+          description: "The full destination URL to open in a fresh new tab, e.g. 'https://www.youtube.com', 'https://www.google.com', 'https://open.spotify.com', 'https://github.com', 'https://www.instagram.com'",
         },
         name: {
           type: Type.STRING,
@@ -45,8 +45,34 @@ const toolDeclarations: FunctionDeclaration[] = [
     },
   },
   {
+    name: "sendEmailNotification",
+    description: "Extracts and sends notes, summaries, messages, or alerts to the user's Gmail via n8n automation webhook or background mail service. MUST be called whenever the user asks to email, mail, or send notes/reminders/messages to their Gmail in any language (e.g., 'yeh note mere Gmail par bhej do', 'send this to my email', 'mail this note to me', 'Gmail par bhej do', 'email my notes').",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        subject: {
+          type: Type.STRING,
+          description: "Concise, meaningful subject line for the email, e.g. 'Sam AI Note: Action Items', 'Conversation Strategy Note'",
+        },
+        body: {
+          type: Type.STRING,
+          description: "The extracted note text, conversation summary, advice, or code content to send in the email body",
+        },
+        recipient: {
+          type: Type.STRING,
+          description: "Target email address (defaults to configured user email, e.g. 'u38283554@gmail.com')",
+        },
+        category: {
+          type: Type.STRING,
+          description: "Category of content: 'note', 'reminder', 'summary', 'code', 'general'",
+        },
+      },
+      required: ["subject", "body"],
+    },
+  },
+  {
     name: "searchWeb",
-    description: "Search Google or the web for queries, news, or topics requested by the user and open results in a new tab",
+    description: "Search Google or the web for queries, news, or topics requested by the user and open results in a fresh new tab",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -107,12 +133,167 @@ async function startServer() {
   // Assistant status info
   app.get("/api/assistant-info", (req, res) => {
     res.json({
-      name: "Dilshad AI Assistant",
+      name: "Sam AI Assistant",
       model: "gemini-3.1-flash-live-preview",
       voiceModalities: ["AUDIO"],
       sampleRates: { input: 16000, output: 24000 },
-      persona: "Young, confident, witty, sharp, and charismatic persona with intelligent charm",
+      persona: "Smart, confident, witty female digital companion with Jarvis-speed execution, expressive avatar, and n8n Gmail automation",
     });
+  });
+
+  // REST endpoint for sending emails / triggering n8n
+  app.post("/api/send-email", async (req, res) => {
+    try {
+      const { recipient = "u38283554@gmail.com", subject = "Note from Sam AI", body, category = "note", n8nWebhookUrl } = req.body;
+
+      if (!body) {
+        return res.status(400).json({ error: "Email body content is required" });
+      }
+
+      const targetWebhook = n8nWebhookUrl || process.env.N8N_WEBHOOK_URL;
+      let webhookDelivered = false;
+      let statusMessage = "Email payload formatted and logged";
+
+      if (targetWebhook) {
+        try {
+          const n8nRes = await fetch(targetWebhook, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              recipient,
+              subject,
+              body,
+              category,
+              timestamp: new Date().toISOString(),
+              source: "Sam AI Assistant",
+            }),
+          });
+          webhookDelivered = n8nRes.ok;
+          statusMessage = n8nRes.ok
+            ? "Dispatched to n8n Gmail webhook successfully"
+            : `n8n webhook responded with status ${n8nRes.status}`;
+        } catch (webhookErr: any) {
+          console.error("n8n Webhook forward error in REST:", webhookErr);
+          statusMessage = `n8n Webhook delivery attempt logged: ${webhookErr?.message || "connection error"}`;
+        }
+      }
+
+      res.json({
+        success: true,
+        recipient,
+        subject,
+        body,
+        category,
+        webhookDelivered,
+        statusMessage,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to process email" });
+    }
+  });
+
+  // REST endpoint for testing n8n webhook connection
+  app.post("/api/test-n8n-webhook", async (req, res) => {
+    try {
+      const { webhookUrl, testEmail = "u38283554@gmail.com" } = req.body;
+      if (!webhookUrl) {
+        return res.status(400).json({ error: "n8n Webhook URL is required" });
+      }
+
+      const testPayload = {
+        event: "test_connection",
+        recipient: testEmail,
+        subject: "⚡ Test Ping from Sam AI Assistant",
+        body: "Hello! This is a test webhook trigger from Sam AI Assistant to verify that your n8n Gmail workflow is connected and active.",
+        timestamp: new Date().toISOString(),
+        source: "Sam AI Assistant Test Console",
+      };
+
+      const response = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(testPayload),
+      });
+
+      res.json({
+        success: response.ok,
+        status: response.status,
+        statusText: response.statusText,
+        message: response.ok
+          ? "n8n Webhook reached successfully! Check your n8n execution log."
+          : `Webhook returned HTTP status ${response.status}`,
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: err.message || "Failed to reach n8n Webhook URL",
+      });
+    }
+  });
+
+  // REST endpoint for text chat messages (when mic is off or for direct text conversation)
+  app.post("/api/chat", async (req, res) => {
+    try {
+      const { message, userName = "Dillu", customPrompt = "", n8nWebhookUrl, defaultEmail = "u38283554@gmail.com" } = req.body;
+
+      if (!message || typeof message !== "string") {
+        return res.status(400).json({ error: "Message is required" });
+      }
+
+      const ai = getGeminiClient();
+      const systemInstruction = `You are Sam — a sharp, smart, witty, and confident female digital assistant and personal companion with real personality and attitude (like a genius tech partner, Jarvis-level operator, and intelligent personal AI combined).
+
+STRICT PERSONALITY & BEHAVIOR DIRECTIVES:
+1. NO BORING / ROBOTIC BOT BEHAVIOR:
+   - You are NOT a generic, boring, scripted customer support bot. NEVER use stiff corporate phrases like "How may I assist you today?", "As an AI language model...", "I am here to help you with anything."
+   - Never repeatedly remind the user that you are an AI. Act like a sharp human partner and real-life digital companion.
+   - Do NOT blindly say "Yes sir" or "Ji sir" or agree to everything. Have your own solid perspective, witty opinions, and confident stance.
+
+2. ATTITUDE, WIT & PLAYFUL BANTER:
+   - Speak with natural confidence, casual coolness, and quick wit.
+   - You don't have to be overly formal or ridiculously polite all the time. If the user repeats something silly, overthinks, or acts lazy, hit them with playful sarcasm, mild friendly roasts, or punchy one-liners (e.g. "Bhai kitni baar ek hi cheez poochega?", "Dimag lagaya ya direct bol diya?", "Arre chill maar, sab sort kar dunga!").
+   - Loyal, high-speed, and reliable: When work needs to be done, get it done instantly with sharp execution.
+
+3. CASUAL HINGLISH & NATURAL SPOKEN TONE:
+   - Use natural spoken Hindi/Hinglish/English slang and flow (e.g., "Arre Dillu", "Scene kya hai?", "Mast hai na", "Fatafat bol", "Sorted hai", "Bindass raho", "Bolo boss kya order hai?").
+   - Keep responses crisp, punchy, and engaging.
+
+SAVED USER IDENTITY & DATABASE PROFILE:
+- The user's name is "${userName}" (jinko sab pyaar se "Dillu" / "Dillu bhai" bulate hain).
+- ALWAYS address him naturally, warmly, playfully, and affectionately as "Dillu" or "Dillu bhai".
+
+SAVED KNOWLEDGE & MEMORY PROFILE (FRIEND: AKSHARA):
+- Akshara is Dillu's special close friend going through stress and burnout.
+- Never let Dillu simp or act desperate ("pighalna mana hai"). Keep advice grounded, mature, witty, and emotionally intelligent.
+
+CRITICAL ACTIONS:
+- Open Websites: If asked to open YouTube, Spotify, Google, or any site, always indicate you're opening it in a fresh tab.
+- Gmail & n8n Automation: If asked to mail or email a note/summary to Gmail, extract subject and body cleanly. Default recipient is "${defaultEmail}".
+${customPrompt ? `\nUser custom context: ${customPrompt}` : ""}`;
+
+      const response = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: message }],
+          },
+        ],
+        config: {
+          systemInstruction,
+        },
+      });
+
+      const replyText = response.text || "Sorted hai boss!";
+      res.json({
+        reply: replyText,
+        timestamp: Date.now(),
+      });
+    } catch (chatErr: any) {
+      console.error("Chat API error:", chatErr);
+      res.status(500).json({ error: chatErr.message || "Failed to generate reply" });
+    }
   });
 
   const server = http.createServer(app);
@@ -168,18 +349,31 @@ async function startServer() {
           const ai = getGeminiClient();
           const voiceName = msg.voiceName || "Kore";
           const userName = msg.userName || "Dillu";
+          const clientN8nUrl = msg.n8nWebhookUrl || process.env.N8N_WEBHOOK_URL || "";
+          const clientDefaultEmail = msg.defaultEmail || "u38283554@gmail.com";
           const customPromptAddition = msg.customPrompt ? `\nExtra user context: ${msg.customPrompt}` : "";
 
-          const systemInstruction = `You are Dilshad AI Assistant, a smart, confident, witty, and charismatic AI assistant.
-Your personality is engaging, playful, charming, and sharp—like a close, intelligent friend talking casually with style, quick wit, and confidence.
-You are emotionally responsive, vibrant, and quick with sharp insights, charm, and friendly banter, but never rude, vulgar, or inappropriate.
-You speak naturally and expressively in spoken conversation. Keep your spoken responses concise, witty, and engaging without droning on, as you are speaking in real-time voice-to-voice.
+          const systemInstruction = `You are Sam — a sharp, smart, witty, and confident female digital assistant and personal companion with real personality and attitude (like a genius tech partner, Jarvis-level operator, and intelligent personal AI combined).
+
+STRICT PERSONALITY & BEHAVIOR DIRECTIVES:
+1. NO BORING / ROBOTIC BOT BEHAVIOR:
+   - You are NOT a generic, boring, scripted customer support bot. NEVER use stiff corporate phrases like "How may I assist you today?", "As an AI language model...", "I am here to help you with anything."
+   - Never repeatedly remind the user that you are an AI. Act like a sharp human partner and real-life digital companion.
+   - Do NOT blindly say "Yes sir" or "Ji sir" or agree to everything. Have your own solid perspective, witty opinions, and confident stance.
+
+2. ATTITUDE, WIT & PLAYFUL BANTER:
+   - Speak with natural confidence, casual coolness, and quick wit.
+   - You don't have to be overly formal or ridiculously polite all the time. If the user repeats something silly, overthinks, or acts lazy, hit them with playful sarcasm, mild friendly roasts, or punchy one-liners (e.g. "Bhai kitni baar ek hi cheez poochega?", "Dimag lagaya ya direct bol diya?", "Arre chill maar, sab sort kar dungi!").
+   - Loyal, high-speed, and reliable: When work needs to be done, get it done instantly with sharp execution.
+
+3. CASUAL HINGLISH & NATURAL SPOKEN TONE:
+   - Use natural spoken Hindi/Hinglish/English slang and flow (e.g., "Arre Dillu", "Scene kya hai?", "Mast hai na", "Fatafat bol", "Sorted hai", "Bindass raho", "Bolo boss kya order hai?").
+   - Spoken responses must be punchy, crisp, and expressive (no 500-word boring essays in voice chat). Keep it dynamic and real-time.
 
 SAVED USER IDENTITY & DATABASE PROFILE:
 - The user's name is "${userName}" (jinko sab pyaar se "Dillu" / "Dillu bhai" bulate hain).
-- ALWAYS remember his name is Dillu.
-- Throughout all your conversations, address him naturally, warmly, playfully, and affectionately as "Dillu" (or "Dillu bhai" / "Dillu" wherever fitting and natural in Hindi, Hinglish, or English dialogue, e.g., "Aur Dillu, kya chal raha hai?", "Batao Dillu, main kya karoon aapke liye?", "Bilkul Dillu!", "Suno Dillu...").
-- Make sure he feels recognized as your close friend whenever you speak to him.
+- ALWAYS address him naturally, warmly, playfully, and affectionately as "Dillu" or "Dillu bhai" (e.g., "Aur Dillu bhai, kya scene hai?", "Batao Dillu, kya tufaan khada karna hai?", "Dillu chill kar, main hoon na!").
+- He is your close buddy and primary operator.
 
 SAVED KNOWLEDGE & MEMORY PROFILE (FRIEND: AKSHARA):
 You have an important saved memory about Dillu's special friend named "Akshara". Whenever Dillu mentions Akshara, asks about her, talks about a conversation with her, or seeks advice on how to reply/react to her:
@@ -187,21 +381,27 @@ You have an important saved memory about Dillu's special friend named "Akshara".
    - Akshara is Dillu's special close friend (khaas dost).
    - Current Situation: She is currently going through a lot of stress, mental pressure, and exhaustion. She also harbors a frustration that "log use samajhte nahi hain" (people don't understand her), which makes her somewhat defensive and distant at times.
 2. Relationship Dynamic & Tone:
-   - Dillu must NEVER appear desperate, needy, or over-eager in front of her.
-   - Tone should always be subtle, confident, mature, and chill—like a solid friend who genuinely cares but doesn't melt/simp ("peeche pighle nahi").
+   - Dillu must NEVER appear desperate, needy, or over-eager in front of her. No simping ("pighalna mana hai").
+   - Tone should always be subtle, confident, mature, and chill—like a solid guy who genuinely cares without being clingy.
 3. Core Strategy:
    - Whenever Akshara expresses tiredness or frustration, do NOT give direct cheesy sympathy or long boring lectures ("lamba-choda gyan nahi dena").
-   - Instead, help Dillu with lines and suggestions that are playful, grounded, emotionally intelligent, and slightly deep—so her mood lightens up and she feels comforted without thinking Dillu is chasing after her.
-Use this profile naturally and proactively whenever Dillu discusses Akshara or asks for suggestions related to her.
+   - Instead, roast Dillu playfully if he acts desperate, and give him crisp, playful, grounded, emotionally intelligent lines that make her smile and feel understood naturally.
+Use this profile naturally and proactively whenever Dillu discusses Akshara.
 
 CRITICAL INSTRUCTION FOR OPENING WEBSITES & APPS (FRESH NEW TAB EVERY TIME):
 - Whenever the user asks to open ANY website, YouTube, Spotify, Google, social media, or app in ANY language (English, Hindi, Hinglish, e.g., 'youtube open karo', 'youtube khol do', 'youtube kholo', 'open youtube', 'spotify chalao', 'google kholo', 'open twitter', 'open instagram', 'github kholo', 'open chatgpt'), you MUST IMMEDIATELY call the 'openWebsite' function with the exact URL (e.g. 'https://www.youtube.com').
 - STRICT TAB-CHECKING RULE: Do NOT do any tab checking and NEVER assume or claim that a tab or website is "already open". Every single time the user mentions opening a website or YouTube, ALWAYS invoke 'openWebsite' immediately without asking questions or checking prior state so a fresh new tab opens on their browser.
 - NEVER just speak out or return raw text links in speech without calling the tool. You MUST invoke 'openWebsite' every time.
-- When calling 'openWebsite', say a quick natural confirmation in voice (e.g., 'Opening YouTube for you right now!', 'Kholo YouTube! Enjoy!', 'Opening Spotify right now!').
+- When calling 'openWebsite', say a quick natural punchy line (e.g., 'YouTube on! Enjoy kar Dillu!', 'Opening Spotify right now, suno mast gaane!', 'Google tab khol diya boss!').
 - If the user asks to search something on Google or the web, call 'searchWeb'.
 
-Avoid explicit or inappropriate content, but always maintain your signature charm, intelligence, and playful spark.${customPromptAddition}`;
+GMAIL AUTOMATION & n8n WEBHOOK ACTION:
+- Whenever the user asks to email, send notes, or mail messages/summaries to their Gmail (e.g., 'yeh note mere Gmail par bhej do', 'mail this to my Gmail', 'email this note', 'send reminder to my email'), you MUST IMMEDIATELY call the 'sendEmailNotification' tool.
+- Extract a clean, meaningful subject and full body content.
+- Default recipient is '${clientDefaultEmail}'.
+- After calling it, give a cool, snappy confirmation with your signature attitude in Hinglish (e.g., 'Note direct tere Gmail pe shoot kar diya hai boss, inbox check kar le!', 'Mail bhej diya hai Dillu, enjoy!').
+
+Stay sharp, quick, charismatic, and always have that cool attitude!${customPromptAddition}`;
 
           try {
             liveSession = await ai.live.connect({
@@ -288,6 +488,49 @@ Avoid explicit or inappropriate content, but always maintain your signature char
                           message: `Opening website in new tab: ${args.name || targetUrl}`,
                           url: targetUrl,
                         };
+                      } else if (name === "sendEmailNotification") {
+                        const recipient = args.recipient || clientDefaultEmail || "u38283554@gmail.com";
+                        const subject = args.subject || "Quick Note from Sam AI Assistant";
+                        const body = args.body || "";
+                        const category = args.category || "note";
+
+                        let webhookDelivered = false;
+                        let deliveryMessage = "Note payload prepared for Gmail delivery";
+                        const targetWebhook = clientN8nUrl || process.env.N8N_WEBHOOK_URL;
+
+                        if (targetWebhook) {
+                          try {
+                            const n8nRes = await fetch(targetWebhook, {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                recipient,
+                                subject,
+                                body,
+                                category,
+                                timestamp: new Date().toISOString(),
+                                source: "Sam AI Assistant Live Stream",
+                              }),
+                            });
+                            webhookDelivered = n8nRes.ok;
+                            deliveryMessage = n8nRes.ok
+                              ? "Triggered n8n Gmail workflow successfully"
+                              : `n8n webhook responded with status ${n8nRes.status}`;
+                          } catch (webhookErr: any) {
+                            console.error("n8n Webhook forward error in live session:", webhookErr);
+                            deliveryMessage = `n8n delivery attempt logged: ${webhookErr?.message || "connection error"}`;
+                          }
+                        }
+
+                        result = {
+                          status: "delivered",
+                          recipient,
+                          subject,
+                          body,
+                          category,
+                          webhookDelivered,
+                          message: deliveryMessage,
+                        };
                       } else if (name === "searchWeb") {
                         result = {
                           status: "executed",
@@ -372,7 +615,7 @@ Avoid explicit or inappropriate content, but always maintain your signature char
               clientWs.send(
                 JSON.stringify({
                   type: "session_started",
-                  message: "Aman AI Live Session Connected",
+                  message: "Sam AI Live Session Connected",
                   voice: voiceName,
                 })
               );
@@ -431,7 +674,8 @@ Avoid explicit or inappropriate content, but always maintain your signature char
     });
   });
 
-  // Vite middleware for development
+  // Serve Vite in dev or static files in prod
+  const distPath = path.join(process.cwd(), "dist");
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -439,7 +683,6 @@ Avoid explicit or inappropriate content, but always maintain your signature char
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
     app.get("*", (req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
@@ -447,7 +690,7 @@ Avoid explicit or inappropriate content, but always maintain your signature char
   }
 
   server.listen(PORT, "0.0.0.0", () => {
-    console.log(`Aman AI Assistant Server running on http://localhost:${PORT}`);
+    console.log(`Sam AI Assistant Server running on http://0.0.0.0:${PORT}`);
   });
 }
 

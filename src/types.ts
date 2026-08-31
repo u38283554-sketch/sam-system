@@ -37,6 +37,21 @@ export interface ToolExecutionEvent {
   title: string;
   description: string;
   actionUrl?: string;
+  emailDetails?: {
+    recipient?: string;
+    subject?: string;
+    body?: string;
+    status?: string;
+  };
+}
+
+export interface ChatMessage {
+  id: string;
+  sender: 'user' | 'assistant' | 'system';
+  mode: 'text' | 'voice' | 'action';
+  text: string;
+  timestamp: number;
+  toolEvent?: ToolExecutionEvent;
 }
 
 export interface VoiceOption {
@@ -54,4 +69,7 @@ export interface AssistantConfig {
   micSensitivity: number; // 0.5 to 2.0
   customPersonaNote: string;
   autoOpenUrls: boolean;
+  n8nWebhookUrl?: string;
+  defaultEmail?: string;
 }
+

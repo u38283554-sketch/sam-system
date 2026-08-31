@@ -54,7 +54,7 @@ export const ActionHistoryDrawer: React.FC<ActionHistoryDrawerProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-100">Live Voice Actions</h3>
-                  <p className="text-xs text-slate-400">Tools triggered via voice by Dilshad</p>
+                  <p className="text-xs text-slate-400">Tools triggered via voice by Sam</p>
                 </div>
               </div>
 
@@ -89,7 +89,7 @@ export const ActionHistoryDrawer: React.FC<ActionHistoryDrawerProps> = ({
                 </div>
                 <p className="text-sm font-semibold text-slate-300">No voice actions yet</p>
                 <p className="text-xs text-slate-400 max-w-xs leading-relaxed">
-                  Speak into your mic: ask Dilshad to open YouTube, search the web, check the time, or talk about Akshara!
+                  Speak into your mic: ask Sam to open YouTube, search the web, check the time, or talk about Akshara!
                 </p>
               </div>
             ) : (

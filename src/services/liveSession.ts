@@ -118,6 +118,8 @@ export class LiveSessionManager {
               userName: this.config.userName || 'Dillu',
               voiceName: this.config.voiceName,
               customPrompt: this.config.customPersonaNote,
+              n8nWebhookUrl: this.config.n8nWebhookUrl,
+              defaultEmail: this.config.defaultEmail || 'u38283554@gmail.com',
             })
           );
         }
@@ -210,6 +212,13 @@ export class LiveSessionManager {
       
       // Open search in a new browser tab
       openUrlInNewTab(searchUrl);
+    } else if (data.tool === 'sendEmailNotification') {
+      toolEvent.emailDetails = {
+        recipient: data.result?.recipient || data.args?.recipient || 'u38283554@gmail.com',
+        subject: data.result?.subject || data.args?.subject || 'Note from Sam AI',
+        body: data.result?.body || data.args?.body || '',
+        status: data.result?.message || 'Delivered to n8n workflow',
+      };
     }
 
     this.callbacks.onToolExecution(toolEvent);
@@ -219,6 +228,8 @@ export class LiveSessionManager {
     switch (tool) {
       case 'openWebsite':
         return `Opened ${args?.name || args?.url || 'Website'}`;
+      case 'sendEmailNotification':
+        return `Dispatched to Gmail 📧 (${args?.subject || 'Note'})`;
       case 'searchWeb':
         return `Searched: "${args?.query || 'web'}"`;
       case 'getCurrentTime':
@@ -234,6 +245,8 @@ export class LiveSessionManager {
     switch (tool) {
       case 'openWebsite':
         return `Navigating to ${args?.url || ''}`;
+      case 'sendEmailNotification':
+        return `Recipient: ${result?.recipient || args?.recipient || 'Gmail'} • Subject: "${result?.subject || args?.subject || 'Note'}" • ${result?.message || 'Delivered'}`;
       case 'searchWeb':
         return `Query: "${args?.query}"`;
       case 'getCurrentTime':

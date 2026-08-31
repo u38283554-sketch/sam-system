@@ -1,6 +1,6 @@
 {
-  "name": "Dilshad AI Assistant",
-  "description": "Real-time, voice-to-voice AI assistant powered by Gemini Live API with low-latency audio streaming, expressive personality, and interactive tools.",
+  "name": "Sam AI Assistant",
+  "description": "Real-time, voice-to-voice personal AI assistant with interactive holographic avatar and Gemini Live streaming.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

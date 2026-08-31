@@ -141,7 +141,7 @@ export const CyberBackground: React.FC<CyberBackgroundProps> = ({ theme }) => {
         <div className="w-14 sm:w-20 h-4 border-t-2 border-l-2 border-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.7)]" />
         <div className="flex items-center gap-1.5 pl-1">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]" />
-          <span className="font-bold tracking-widest text-emerald-200 drop-shadow-[0_0_8px_rgba(52,211,153,0.8)]">DILSHAD.OS // MK-85</span>
+          <span className="font-bold tracking-widest text-emerald-200 drop-shadow-[0_0_8px_rgba(52,211,153,0.8)]">SAM.OS // MK-85</span>
         </div>
         <span className="text-[9px] text-emerald-400/80 pl-1 tracking-wider">
           TARGET: 34.0259°N 118.7798°W

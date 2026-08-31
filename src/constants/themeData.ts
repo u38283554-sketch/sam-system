@@ -132,10 +132,12 @@ export const AVAILABLE_VOICES: VoiceOption[] = [
 ];
 
 export const SUGGESTED_VOICE_PROMPTS = [
-  '“Hey Dilshad, tell me what you think of my style today!”',
-  '“Dilshad, give me your sharpest witty comeback.”',
-  '“Can you open YouTube for some lo-fi beats?”',
-  '“What time is it in Dubai right now?”',
-  '“Change your vibe to Cyber Emerald Matrix!”',
-  '“Search for the latest sci-fi movies for me.”',
+  '“Hey Sam, kya scene hai aaj ka?”',
+  '“Sam, yeh note mere Gmail par bhej do!”',
+  '“Akshara ne message kiya hai, kya reply karoon?”',
+  '“YouTube kholo mast trending songs ke liye!”',
+  '“Aaj ke conversation ki summary mere email par bhej do!”',
+  '“Spotify open karo chill beats bajao!”',
+  '“Sam thoda roast kar mujhe, dekhein kitna sharp hai tu!”',
+  '“Google kholo aur AI news search karo!”',
 ];

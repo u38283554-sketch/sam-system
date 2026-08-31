@@ -65,7 +65,7 @@ export const MicPermissionModal: React.FC<MicPermissionModalProps> = ({
                   Microphone Permission Needed
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Dilshad is a voice-powered agent. Please allow microphone access to talk in real-time.
+                  Sam is a voice-powered assistant. Please allow microphone access to talk in real-time.
                 </p>
               </div>
             </div>
