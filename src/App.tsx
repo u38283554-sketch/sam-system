@@ -130,6 +130,30 @@ export default function App() {
           }
         }
       },
+      onUserTranscript: (text) => {
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: `voice-user-${Date.now()}`,
+            sender: 'user',
+            mode: 'voice',
+            text,
+            timestamp: Date.now(),
+          },
+        ]);
+      },
+      onAssistantResponse: (text) => {
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: `voice-ai-${Date.now()}`,
+            sender: 'assistant',
+            mode: 'voice',
+            text,
+            timestamp: Date.now(),
+          },
+        ]);
+      },
       onError: (err) => {
         setErrorMessage(err);
         const isMicDenied =
@@ -183,8 +207,7 @@ export default function App() {
 
   const handleInterrupt = useCallback(() => {
     if (!liveSessionRef.current) return;
-    liveSessionRef.current.getStreamer().interrupt();
-    setSessionState('listening');
+    liveSessionRef.current.interrupt();
   }, []);
 
   const handleRetryMic = useCallback(async () => {
@@ -273,11 +296,6 @@ export default function App() {
         }
       }
 
-      // Send to WebSocket live session if connected
-      if (liveSessionRef.current && sessionState === 'listening') {
-        liveSessionRef.current.sendTextMessage(trimmed);
-      }
-
       // Call REST Chat API for direct responsive text reply
       try {
         const res = await fetch('/api/chat', {
@@ -309,7 +327,7 @@ export default function App() {
         console.error('Chat reply error:', err);
       }
     },
-    [config, sessionState]
+    [config]
   );
 
   const activeVol = sessionState === 'speaking' ? assistantVolume : userVolume;
@@ -749,5 +767,4 @@ export default function App() {
     </div>
   );
 }
-
 

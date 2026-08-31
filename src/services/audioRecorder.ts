@@ -94,12 +94,12 @@ export class AudioRecorder {
           this.onVolumeCallback(volume);
         }
 
-        // Convert to PCM16 ArrayBuffer
-        const pcm16Buffer = float32ToPcm16(pcmSamples);
-        const base64Audio = arrayBufferToBase64(pcm16Buffer);
-
-        if (this.onAudioChunkCallback && base64Audio) {
-          this.onAudioChunkCallback(base64Audio);
+        if (this.onAudioChunkCallback) {
+          const pcm16Buffer = float32ToPcm16(pcmSamples);
+          const base64Audio = arrayBufferToBase64(pcm16Buffer);
+          if (base64Audio) {
+            this.onAudioChunkCallback(base64Audio);
+          }
         }
       };
 
